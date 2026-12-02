@@ -14,6 +14,7 @@ using System.Text.RegularExpressions;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Input.Platform;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
@@ -58,8 +59,21 @@ public class MainWindow : Window
     const string AppVersion = "0.3";
     static readonly HttpClient Http = new() { Timeout = TimeSpan.FromMinutes(30) };
     static readonly string Home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-    static readonly string Root = Path.Combine(Home, "Library/Application Support/Pipework");
-    static readonly string VoiceDir = Path.Combine(Home, ".local/share/piper-voices");
+    static string AppRoot() => OperatingSystem.IsMacOS()
+        ? Path.Combine(Home, "Library/Application Support/Pipework")
+        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Pipework");
+    static string VoicesRoot()
+    {
+        var env = Environment.GetEnvironmentVariable("PIPEWORK_VOICES");
+        if (!string.IsNullOrWhiteSpace(env)) return env;
+        return OperatingSystem.IsWindows()
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "piper-voices")
+            : Path.Combine(Home, ".local/share/piper-voices");
+    }
+    static readonly string Root = AppRoot();
+    static readonly bool SupportsSpeed = OperatingSystem.IsMacOS() || (OperatingSystem.IsLinux() && Which("ffplay") != null);
+    static double StartLatency => OperatingSystem.IsWindows() ? 0.8 : 0.0;
+    static readonly string VoiceDir = VoicesRoot();
     // TODO(settings): samples cache screen with size display and a clear button
     static readonly string SampleDir = Path.Combine(Root, "samples");
     static readonly string SettingsFile = Path.Combine(Root, "settings.json");
@@ -105,7 +119,7 @@ public class MainWindow : Window
     readonly Button favBtn = new() { Content = "☆", Background = Brush.Parse("#2A2F3A"), Foreground = Brushes.White, CornerRadius = new CornerRadius(8), Padding = new Thickness(14, 9), FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 0, 8, 6) };
 
     VoiceInfo? Selected => list.SelectedIndex >= 0 && list.SelectedIndex < shown.Count ? shown[list.SelectedIndex] : null;
-    double Rate => Math.Round(speed.Value * 20) / 20;
+    double Rate => SupportsSpeed ? Math.Round(speed.Value * 20) / 20 : 1.0;
 
     public MainWindow()
     {
@@ -155,6 +169,7 @@ public class MainWindow : Window
         speed.PropertyChanged += (_, e) => { if (e.Property == RangeBase.ValueProperty) { speedLabel.Text = "Speed " + Rate.ToString("0.00", CultureInfo.InvariantCulture) + "x"; SaveSettings(); } };
         list.SelectionChanged += (_, _) => { if (Selected != null && Selected.Key != lastVoice) { lastVoice = Selected.Key; SaveSettings(); } };
         speedLabel.PointerPressed += (_, _) => speed.Value = 1.0;
+        speed.IsVisible = speedLabel.IsVisible = SupportsSpeed;
 
         var left = new DockPanel();
         var head = new StackPanel { Spacing = 8, Margin = new Thickness(0, 0, 0, 10) };
@@ -262,6 +277,56 @@ public class MainWindow : Window
     {
         try { await work(); }
         catch (Exception ex) { SetStatus("Error: " + ex.Message); }
+    }
+
+    static string? Which(string name)
+    {
+        var path = Environment.GetEnvironmentVariable("PATH") ?? "";
+        foreach (var dir in path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            try
+            {
+                var f = Path.Combine(dir, name);
+                if (File.Exists(f)) return f;
+                if (OperatingSystem.IsWindows() && File.Exists(f + ".exe")) return f + ".exe";
+            }
+            catch { }
+        }
+        return null;
+    }
+
+    static ProcessStartInfo PlayerPsi(string wav, double rate)
+    {
+        bool wantSpeed = Math.Abs(rate - 1.0) > 0.001;
+        var rateText = rate.ToString("0.00", CultureInfo.InvariantCulture);
+        ProcessStartInfo psi;
+        if (OperatingSystem.IsMacOS())
+        {
+            psi = new ProcessStartInfo("afplay") { UseShellExecute = false };
+            if (wantSpeed) { psi.ArgumentList.Add("-r"); psi.ArgumentList.Add(rateText); psi.ArgumentList.Add("-q"); psi.ArgumentList.Add("1"); }
+            psi.ArgumentList.Add(wav);
+        }
+        else if (OperatingSystem.IsWindows())
+        {
+            psi = new ProcessStartInfo("powershell") { UseShellExecute = false, CreateNoWindow = true };
+            psi.ArgumentList.Add("-NoProfile"); psi.ArgumentList.Add("-NonInteractive"); psi.ArgumentList.Add("-WindowStyle"); psi.ArgumentList.Add("Hidden"); psi.ArgumentList.Add("-Command");
+            psi.ArgumentList.Add("(New-Object System.Media.SoundPlayer '" + wav.Replace("'", "''") + "').PlaySync()");
+        }
+        else
+        {
+            var ff = Which("ffplay"); var pa = Which("paplay"); var ap = Which("aplay");
+            if (ff != null && (wantSpeed || (pa == null && ap == null)))
+            {
+                psi = new ProcessStartInfo(ff) { UseShellExecute = false };
+                psi.ArgumentList.Add("-nodisp"); psi.ArgumentList.Add("-autoexit"); psi.ArgumentList.Add("-loglevel"); psi.ArgumentList.Add("quiet");
+                if (wantSpeed) { psi.ArgumentList.Add("-af"); psi.ArgumentList.Add("atempo=" + rateText); }
+                psi.ArgumentList.Add(wav);
+            }
+            else if (pa != null) { psi = new ProcessStartInfo(pa) { UseShellExecute = false }; psi.ArgumentList.Add(wav); }
+            else if (ap != null) { psi = new ProcessStartInfo(ap) { UseShellExecute = false }; psi.ArgumentList.Add("-q"); psi.ArgumentList.Add(wav); }
+            else throw new Exception("No audio player found. Install pulseaudio-utils (paplay) or alsa-utils (aplay).");
+        }
+        return psi;
     }
 
     static void Kill(Process? p) { try { if (p != null && !p.HasExited) p.Kill(); } catch { } }
@@ -386,24 +451,40 @@ public class MainWindow : Window
     {
         var env = Environment.GetEnvironmentVariable("PIPEWORK_PIPER");
         if (!string.IsNullOrEmpty(env) && File.Exists(env)) return env;
+        if (Environment.GetEnvironmentVariable("PIPEWORK_FORCE_MISSING") == "1") return null;
+        var onPath = Which("piper");
+        if (onPath != null) return onPath;
         try
         {
-            var psi = new ProcessStartInfo("/bin/zsh") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-            psi.ArgumentList.Add("-lic"); psi.ArgumentList.Add("command -v piper");
+            ProcessStartInfo psi;
+            if (OperatingSystem.IsWindows()) { psi = new ProcessStartInfo("where"); psi.ArgumentList.Add("piper"); }
+            else
+            {
+                psi = new ProcessStartInfo(OperatingSystem.IsMacOS() ? "/bin/zsh" : "/bin/bash");
+                psi.ArgumentList.Add("-lic"); psi.ArgumentList.Add("command -v piper");
+            }
+            psi.RedirectStandardOutput = true; psi.RedirectStandardError = true; psi.UseShellExecute = false; psi.CreateNoWindow = true;
             using var p = Process.Start(psi)!;
             var outTask = p.StandardOutput.ReadToEndAsync();
             p.StandardError.ReadToEndAsync();
             if (p.WaitForExit(8000))
             {
-                var hit = outTask.Result.Split('\n').Select(l => l.Trim()).LastOrDefault(l => l.EndsWith("piper") && File.Exists(l));
+                var hit = outTask.Result.Split('\n').Select(l => l.Trim()).LastOrDefault(l => Path.GetFileNameWithoutExtension(l) == "piper" && File.Exists(l));
                 if (hit != null) return hit;
             }
             else Kill(p);
         }
         catch { }
-        var cands = new List<string> { "/opt/homebrew/bin/piper", "/usr/local/bin/piper", Path.Combine(Home, ".local/bin/piper") };
+        var cands = new List<string> { "/opt/homebrew/bin/piper", "/usr/local/bin/piper", Path.Combine(Home, ".local/bin/piper"), Path.Combine(Home, ".local", "bin", "piper.exe") };
         var pyRoot = Path.Combine(Home, "Library/Python");
         if (Directory.Exists(pyRoot)) cands.AddRange(Directory.GetDirectories(pyRoot).Select(d => Path.Combine(d, "bin/piper")));
+        if (OperatingSystem.IsWindows())
+        {
+            foreach (var root in new[] { Path.Combine(Environment.GetEnvironmentVariable("APPDATA") ?? "", "Python"), Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA") ?? "", "Programs", "Python") })
+                if (Directory.Exists(root))
+                    foreach (var d in Directory.GetDirectories(root, "Python*"))
+                        cands.Add(Path.Combine(d, "Scripts", "piper.exe"));
+        }
         return cands.FirstOrDefault(File.Exists);
     }
 
@@ -416,7 +497,8 @@ public class MainWindow : Window
         if (cache && File.Exists(raw)) return raw;
 
         piperPath ??= await Task.Run(FindPiper);
-        if (piperPath == null) throw new Exception("piper not found. Install it with: pip3 install piper-tts");
+        if (piperPath == null) piperPath = await ShowPiperMissing();
+        if (piperPath == null) throw new Exception("Piper isn't installed yet. Install it, then try again.");
         if (!Installed(v)) await DownloadVoice(v);
         if (File.Exists(raw)) File.Delete(raw);
 
@@ -430,7 +512,7 @@ public class MainWindow : Window
         {
             var psi = new ProcessStartInfo(piperPath)
             {
-                WorkingDirectory = Root, RedirectStandardInput = true, RedirectStandardError = true, UseShellExecute = false
+                WorkingDirectory = Root, RedirectStandardInput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true
             };
             psi.ArgumentList.Add("--model"); psi.ArgumentList.Add(Path.Combine(VoiceDir, v.OnnxName));
             psi.ArgumentList.Add("--output_file"); psi.ArgumentList.Add(raw);
@@ -567,6 +649,147 @@ public class MainWindow : Window
         speakerBox.SelectedIndex = ((speakerBox.SelectedIndex + d) % n + n) % n;
     }
 
+    static string? WindowsPython()
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        var local = Environment.GetEnvironmentVariable("LOCALAPPDATA") ?? "";
+        var winDir = Environment.GetEnvironmentVariable("SystemRoot") ?? @"C:\Windows";
+        if (File.Exists(Path.Combine(winDir, "py.exe")) || File.Exists(Path.Combine(local, "Programs", "Python", "Launcher", "py.exe"))) return "py";
+        var w = Which("python");
+        if (w != null && !w.Contains("WindowsApps", StringComparison.OrdinalIgnoreCase)) return "python";
+        return null;
+    }
+
+    static string InstallCommand(out string shell, out string? note)
+    {
+        note = null;
+        if (OperatingSystem.IsWindows())
+        {
+            shell = "Command Prompt or PowerShell";
+            var py = WindowsPython();
+            if (py == null) note = "Python isn't installed on this PC yet. Install it first, then come back and click Check again.";
+            return (py ?? "py") + " -m pip install piper-tts";
+        }
+        if (OperatingSystem.IsMacOS()) { shell = "Terminal"; return "pip3 install piper-tts"; }
+        shell = "a terminal";
+        if (Which("pipx") != null) return "pipx install piper-tts";
+        if (Which("apt") != null) return "sudo apt install -y pipx && pipx ensurepath && pipx install piper-tts";
+        note = "pipx isn't installed. Install it with your distro's package manager first, then run the command.";
+        return "pipx install piper-tts";
+    }
+
+    static void LaunchInTerminal(string cmd)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Process.Start(new ProcessStartInfo("cmd.exe") { UseShellExecute = true, Arguments = "/k " + cmd });
+        }
+        else if (OperatingSystem.IsMacOS())
+        {
+            var psi = new ProcessStartInfo("osascript") { UseShellExecute = false };
+            psi.ArgumentList.Add("-e"); psi.ArgumentList.Add("tell application \"Terminal\" to activate");
+            psi.ArgumentList.Add("-e"); psi.ArgumentList.Add("tell application \"Terminal\" to do script \"" + cmd.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"");
+            Process.Start(psi);
+        }
+        else
+        {
+            var script = Path.Combine(Path.GetTempPath(), "pipework-install.sh");
+            File.WriteAllText(script, "#!/bin/bash\n" + cmd + "\necho\nread -p \"Finished. Press Enter to close this window. \" _\n");
+            File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            foreach (var (term, flag) in new[] { ("xfce4-terminal", "-x"), ("gnome-terminal", "--"), ("konsole", "-e"), ("x-terminal-emulator", "-e"), ("xterm", "-e") })
+            {
+                var path = Which(term);
+                if (path == null) continue;
+                var psi = new ProcessStartInfo(path) { UseShellExecute = false };
+                psi.ArgumentList.Add(flag); psi.ArgumentList.Add(script);
+                Process.Start(psi);
+                return;
+            }
+            throw new Exception("No terminal program found. Use Copy command and run it yourself.");
+        }
+    }
+
+    static void OpenPythonInstall()
+    {
+        if (Which("winget") != null) LaunchInTerminal("winget install -e --id Python.Python.3.12");
+        else Process.Start(new ProcessStartInfo("https://www.python.org/downloads/") { UseShellExecute = true });
+    }
+
+    async Task<string?> ShowPiperMissing()
+    {
+        string? found = null;
+        Window? win = null;
+        var intro = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Brush.Parse("#C9CED6"), FontSize = 13, LineHeight = 20 };
+        var cmdBox = new TextBox { IsReadOnly = true, TextWrapping = TextWrapping.Wrap, FontFamily = new FontFamily("Menlo,Consolas,DejaVu Sans Mono,monospace"), FontSize = 13, Padding = new Thickness(10) };
+        var note = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Brush.Parse("#E5B567"), FontSize = 12 };
+        var feedback = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Brush.Parse("#8B93A1"), FontSize = 12 };
+        var pyBtn = Btn("Install Python", "#2A2F3A");
+        var install = Btn("Install Piper", "#2D6CDF");
+        var copy = Btn("Copy command", "#2A2F3A");
+        var check = Btn("Check again", "#2A2F3A");
+        var closeBtn = Btn("Close", "#3A2A2E");
+
+        void Refresh()
+        {
+            var cmd = InstallCommand(out var shell, out var pre);
+            cmdBox.Text = cmd;
+            intro.Text = "Pipework needs Piper, the speech engine, and it isn't installed yet. Run this command in " + shell + ", or click Install Piper to have a terminal open and run it for you.";
+            note.Text = pre ?? "";
+            note.IsVisible = pre != null;
+            pyBtn.IsVisible = OperatingSystem.IsWindows() && pre != null;
+            install.IsEnabled = !(OperatingSystem.IsWindows() && pre != null);
+        }
+        Refresh();
+
+        copy.Click += async (_, _) =>
+        {
+            try
+            {
+                var cb = win?.Clipboard;
+                if (cb != null) { await cb.SetTextAsync(cmdBox.Text ?? ""); feedback.Text = "Copied to the clipboard."; }
+            }
+            catch (Exception ex) { feedback.Text = "Couldn't copy (" + ex.Message + "). Select the text and copy it by hand."; }
+        };
+        install.Click += (_, _) =>
+        {
+            try { LaunchInTerminal(cmdBox.Text ?? ""); feedback.Text = "A terminal window opened and is running the command. When it says it finished, come back here and click Check again."; }
+            catch (Exception ex) { feedback.Text = ex.Message; }
+        };
+        pyBtn.Click += (_, _) =>
+        {
+            try { OpenPythonInstall(); feedback.Text = "Finish the Python install, then click Check again."; }
+            catch (Exception ex) { feedback.Text = ex.Message; }
+        };
+        check.Click += async (_, _) =>
+        {
+            feedback.Text = "Looking for Piper…";
+            var p = await Task.Run(FindPiper);
+            if (p != null) { found = p; win?.Close(); return; }
+            Refresh();
+            feedback.Text = "Piper still isn't found. If the install just finished, give it a few seconds and try again.";
+        };
+        closeBtn.Click += (_, _) => win?.Close();
+
+        var buttons = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
+        buttons.Children.Add(pyBtn); buttons.Children.Add(install); buttons.Children.Add(copy); buttons.Children.Add(check); buttons.Children.Add(closeBtn);
+
+        var panel = new StackPanel { Spacing = 12, Margin = new Thickness(24) };
+        panel.Children.Add(new TextBlock { Text = "Piper isn't installed", FontSize = 20, FontWeight = FontWeight.Bold, Foreground = Brushes.White });
+        panel.Children.Add(intro);
+        panel.Children.Add(cmdBox);
+        panel.Children.Add(note);
+        panel.Children.Add(buttons);
+        panel.Children.Add(feedback);
+
+        win = new Window
+        {
+            Title = "Install Piper", Width = 560, Height = 430, CanResize = false, Background = Brush.Parse("#121418"),
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, Content = new ScrollViewer { Content = panel }
+        };
+        await win.ShowDialog(this);
+        return found;
+    }
+
     async Task StopAndWait()
     {
         stopRequested = true;
@@ -606,14 +829,8 @@ public class MainWindow : Window
         var pad = from > 0 ? 0.5 : 1.0;
         if (from > 0) TrimWav(raw, play, from); else File.Copy(raw, play, true);
         PadWav(play, pad);
-        var psi = new ProcessStartInfo("afplay") { UseShellExecute = false };
-        if (Math.Abs(rate - 1.0) > 0.001)
-        {
-            psi.ArgumentList.Add("-r"); psi.ArgumentList.Add(rate.ToString("0.00", CultureInfo.InvariantCulture));
-            psi.ArgumentList.Add("-q"); psi.ArgumentList.Add("1");
-        }
-        psi.ArgumentList.Add(play);
-        segOffset = from; segPad = pad; segRate = rate;
+        var psi = PlayerPsi(play, rate);
+        segOffset = from; segPad = pad + StartLatency; segRate = rate;
         using var pl = Process.Start(psi)!;
         player = pl;
         segClock = Stopwatch.StartNew();
@@ -675,6 +892,7 @@ public class MainWindow : Window
     // Sets the Dock icon at runtime so it shows even under `dotnet run` (no .app bundle).
     static void SetDockIcon()
     {
+        if (!OperatingSystem.IsMacOS()) return;
         try
         {
             Directory.CreateDirectory(Root);
