@@ -52,6 +52,8 @@ class PipeworkSettings
     public Dictionary<string, int>? Speakers { get; set; }
     public List<string>? Favorites { get; set; }
     public bool FavOnly { get; set; }
+    public double Volume { get; set; } = 1.0;
+    public bool? Leveling { get; set; }
 }
 
 public class MainWindow : Window
@@ -113,6 +115,10 @@ public class MainWindow : Window
     Grid? speakerRow;
     string? speakerBoxVoice;
     bool updatingSpeaker;
+    bool levelOn = true;
+    double clipGain = 1.0;
+    readonly Slider vol = new() { Minimum = 0.1, Maximum = 1.5, Value = 1.0, Width = 150, VerticalAlignment = VerticalAlignment.Center };
+    readonly TextBlock volLabel = new() { Text = "Volume 100%", Foreground = Brush.Parse("#8B93A1"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 6), Width = 104 };
     HashSet<string> favs = new();
     List<int> shownSpk = new();
     readonly CheckBox favOnlyBox = new() { Content = "★ only", Foreground = Brush.Parse("#C9CED6"), FontSize = 12 };
@@ -170,6 +176,8 @@ public class MainWindow : Window
         list.SelectionChanged += (_, _) => { if (Selected != null && Selected.Key != lastVoice) { lastVoice = Selected.Key; SaveSettings(); } };
         speedLabel.PointerPressed += (_, _) => speed.Value = 1.0;
         speed.IsVisible = speedLabel.IsVisible = SupportsSpeed;
+        vol.PropertyChanged += (_, e) => { if (e.Property == RangeBase.ValueProperty) { volLabel.Text = "Volume " + (int)Math.Round(vol.Value * 100) + "%"; SaveSettings(); } };
+        volLabel.PointerPressed += (_, _) => vol.Value = 1.0;
 
         var left = new DockPanel();
         var head = new StackPanel { Spacing = 8, Margin = new Thickness(0, 0, 0, 10) };
@@ -233,6 +241,8 @@ public class MainWindow : Window
         transport.Children.Add(speak); transport.Children.Add(pauseBtn); transport.Children.Add(stop); transport.Children.Add(replay);
         var tools = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
         tools.Children.Add(speedLabel); tools.Children.Add(speed);
+        tools.Children.Add(new Border { Width = 16, Height = 1 });
+        tools.Children.Add(volLabel); tools.Children.Add(vol);
         var spacer = new Border { Width = 16, Height = 1 };
         tools.Children.Add(spacer); tools.Children.Add(saveWav); tools.Children.Add(saveTxt);
         var bottom = new StackPanel();
@@ -250,6 +260,8 @@ public class MainWindow : Window
         LoadSettings();
 
         Opened += async (_, _) => { SetDockIcon(); await Run(LoadVoices); };
+        Closed += (_, _) => Shutdown();
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => { Kill(piperProc); Kill(player); };
     }
 
     static Border Card(Control child) => new() { Background = Brush.Parse("#1B1E25"), CornerRadius = new CornerRadius(14), Padding = new Thickness(16), Child = child };
@@ -790,6 +802,73 @@ public class MainWindow : Window
         return found;
     }
 
+    void Shutdown()
+    {
+        stopRequested = true;
+        try { cts.Cancel(); } catch { }
+        Kill(piperProc); Kill(player);
+        resumeTcs?.TrySetResult(false);
+        TryDelete(Path.Combine(Path.GetTempPath(), "pipework-play.wav"));
+    }
+
+    static double LevelGain(string path)
+    {
+        try
+        {
+            var b = File.ReadAllBytes(path);
+            int pos = 12, bits = 16, dataPos = -1, dataLen = 0;
+            while (pos + 8 <= b.Length)
+            {
+                var id = System.Text.Encoding.ASCII.GetString(b, pos, 4);
+                int len = BitConverter.ToInt32(b, pos + 4);
+                if (id == "fmt ") bits = BitConverter.ToInt16(b, pos + 22);
+                else if (id == "data") { dataPos = pos + 8; dataLen = len; break; }
+                pos += 8 + len + (len & 1);
+            }
+            if (dataPos < 0 || bits != 16) return 1.0;
+            if (dataLen <= 0 || dataPos + dataLen > b.Length) dataLen = b.Length - dataPos;
+            long n = 0; double sum = 0; int peak = 1;
+            for (int i = dataPos; i + 1 < dataPos + dataLen; i += 2)
+            {
+                int v = (short)(b[i] | (b[i + 1] << 8));
+                sum += (double)v * v; n++;
+                int a = Math.Abs(v); if (a > peak) peak = a;
+            }
+            if (n == 0) return 1.0;
+            var rms = Math.Sqrt(sum / n);
+            if (rms < 1) return 1.0;
+            var g = 3277.0 / rms;
+            g = Math.Min(g, 31000.0 / peak);
+            return Math.Clamp(g, 0.25, 4.0);
+        }
+        catch { return 1.0; }
+    }
+
+    static void ApplyGain(string path, double gain)
+    {
+        if (Math.Abs(gain - 1.0) < 0.001) return;
+        var b = File.ReadAllBytes(path);
+        int pos = 12, bits = 16, dataPos = -1, dataLen = 0;
+        while (pos + 8 <= b.Length)
+        {
+            var id = System.Text.Encoding.ASCII.GetString(b, pos, 4);
+            int len = BitConverter.ToInt32(b, pos + 4);
+            if (id == "fmt ") bits = BitConverter.ToInt16(b, pos + 22);
+            else if (id == "data") { dataPos = pos + 8; dataLen = len; break; }
+            pos += 8 + len + (len & 1);
+        }
+        if (dataPos < 0 || bits != 16) return;
+        if (dataLen <= 0 || dataPos + dataLen > b.Length) dataLen = b.Length - dataPos;
+        for (int i = dataPos; i + 1 < dataPos + dataLen; i += 2)
+        {
+            int v = (short)(b[i] | (b[i + 1] << 8));
+            v = (int)Math.Round(v * gain);
+            if (v > 32767) v = 32767; else if (v < -32768) v = -32768;
+            b[i] = (byte)(v & 0xFF); b[i + 1] = (byte)((v >> 8) & 0xFF);
+        }
+        File.WriteAllBytes(path, b);
+    }
+
     async Task StopAndWait()
     {
         stopRequested = true;
@@ -802,6 +881,7 @@ public class MainWindow : Window
     async Task Play(string raw, string label)
     {
         totalSecs = WavSeconds(raw);
+        clipGain = levelOn ? LevelGain(raw) : 1.0;
         double from = 0;
         pauseRequested = false; paused = false; pauseBtn.Content = "Pause";
         try
@@ -828,6 +908,7 @@ public class MainWindow : Window
         var play = Path.Combine(Path.GetTempPath(), "pipework-play.wav");
         var pad = from > 0 ? 0.5 : 1.0;
         if (from > 0) TrimWav(raw, play, from); else File.Copy(raw, play, true);
+        ApplyGain(play, vol.Value * clipGain);
         PadWav(play, pad);
         var psi = PlayerPsi(play, rate);
         segOffset = from; segPad = pad + StartLatency; segRate = rate;
@@ -1004,6 +1085,11 @@ public class MainWindow : Window
         panel.Children.Add(Note("Voice previews are kept so repeat samples play instantly."));
         panel.Children.Add(cacheInfo);
         panel.Children.Add(clear);
+        panel.Children.Add(Section("Loudness"));
+        panel.Children.Add(Note("Voices are recorded at different levels. Leveling plays each clip at a similar loudness so switching voices doesn't jump, and the Volume slider then scales that. Saved WAV files are never changed."));
+        var levelBox = new CheckBox { Content = "Even out loudness between voices", IsChecked = levelOn, Foreground = Brush.Parse("#C9CED6") };
+        levelBox.PropertyChanged += (_, e) => { if (e.Property == ToggleButton.IsCheckedProperty) { levelOn = levelBox.IsChecked == true; SaveSettings(); } };
+        panel.Children.Add(levelBox);
         panel.Children.Add(Section("Double-dash pause"));
         panel.Children.Add(Note("What -- between words becomes before the text goes to Piper."));
         panel.Children.Add(combo);
@@ -1054,7 +1140,7 @@ public class MainWindow : Window
 
         var win = new Window
         {
-            Title = "Settings", Width = 680, Height = 610, CanResize = false,
+            Title = "Settings", Width = 680, Height = 700, CanResize = false,
             Background = Brush.Parse("#121418"), WindowStartupLocation = WindowStartupLocation.CenterOwner, Content = new ScrollViewer { Content = panel }
         };
         done.Click += (_, _) => win.Close();
@@ -1139,6 +1225,8 @@ public class MainWindow : Window
                     speakerFor = st.Speakers ?? new Dictionary<string, int>();
                     favs = new HashSet<string>(st.Favorites ?? new List<string>());
                     favOnlyBox.IsChecked = st.FavOnly;
+                    vol.Value = st.Volume > 0 ? st.Volume : 1.0;
+                    levelOn = st.Leveling ?? true;
                 }
             }
         }
@@ -1152,7 +1240,7 @@ public class MainWindow : Window
         try
         {
             Directory.CreateDirectory(Root);
-            var st = new PipeworkSettings { Voice = lastVoice, Speed = Rate, Filter = search.Text, PaneHidden = paneHidden, DashMode = dashMode, Rules = pauseRules, Speakers = speakerFor, Favorites = favs.OrderBy(x => x).ToList(), FavOnly = favOnlyBox.IsChecked == true };
+            var st = new PipeworkSettings { Voice = lastVoice, Speed = Rate, Filter = search.Text, PaneHidden = paneHidden, DashMode = dashMode, Rules = pauseRules, Speakers = speakerFor, Favorites = favs.OrderBy(x => x).ToList(), FavOnly = favOnlyBox.IsChecked == true, Volume = vol.Value, Leveling = levelOn };
             File.WriteAllText(SettingsFile, JsonSerializer.Serialize(st));
         }
         catch { }

@@ -56,6 +56,17 @@ Pipework looks for `piper` on your shell's PATH. If yours lives somewhere odd, s
 
 Voices are stored in `~/.local/share/piper-voices`, the same folder Piper's own tooling uses, so voices you already have show up as installed. Settings, cached samples and the voice list live in `~/Library/Application Support/Pipework`.
 
+## Platforms
+
+Pipework is developed on macOS (Intel, Monterey). The Linux and Windows builds are early test builds from the same code.
+
+- **macOS:** plays through `afplay`, with the speed slider. Piper via `pip3 install piper-tts`.
+- **Linux (x64):** plays through `paplay` or `aplay`. The speed slider only appears if `ffplay` is installed. Piper via `pipx install piper-tts`. App data lives in `~/.local/share/Pipework`.
+- **Windows (x64):** plays through Windows' built-in sound player, with no speed control yet. Piper via `py -m pip install piper-tts`. App data lives in `%LOCALAPPDATA%\Pipework`. The build is unsigned, so SmartScreen may warn on first run.
+- If Piper isn't installed, Pipework shows a dialog with the install command for your system, a Copy button, and a button that opens a terminal and runs it for you.
+- Set `PIPEWORK_VOICES` to keep voices somewhere else, like a USB drive, and `PIPEWORK_PIPER` to point at a specific `piper`.
+- Build the other platforms from any machine with the .NET SDK: `./build-cross.sh linux` or `./build-cross.sh win`.
+
 ## Notes
 
 - The build number in the window is the git commit count, with a `+` when there are uncommitted changes.
