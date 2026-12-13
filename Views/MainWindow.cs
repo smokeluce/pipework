@@ -58,7 +58,7 @@ class PipeworkSettings
 
 public class MainWindow : Window
 {
-    const string AppVersion = "0.3";
+    const string AppVersion = "0.4";
     static readonly HttpClient Http = new() { Timeout = TimeSpan.FromMinutes(30) };
     static readonly string Home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
     static string AppRoot() => OperatingSystem.IsMacOS()

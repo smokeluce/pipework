@@ -36,9 +36,15 @@ Pause length differs between voices, since each one learned its own timing, so t
 
 ## Download
 
-Grab the latest `Pipework-vX-macOS-x64.zip` from the [Releases](https://github.com/smokeluce/pipework/releases) page, unzip it, and drag `Pipework.app` to Applications. You still need Piper installed (see below).
+Grab the build for your system from the [Releases](https://github.com/smokeluce/pipework/releases) page:
 
-The app is signed ad hoc rather than with an Apple Developer ID, so the first launch shows a "can't verify the developer" warning. Right-click the app and choose Open, or run `xattr -dr com.apple.quarantine /Applications/Pipework.app` once. The download is for Intel Macs. On Apple Silicon, build it yourself with `RID=osx-arm64 ./build-app.sh`.
+- **macOS (Intel):** `Pipework-vX-macOS-x64.zip`. Unzip it and drag `Pipework.app` to Applications.
+- **Linux (x64):** `Pipework-vX-linux-x64.tar.gz`. Run `tar xzf` on it, then `./Pipework` from the extracted folder.
+- **Windows (x64):** `Pipework-vX-windows-x64.zip`. Unzip it and run `Pipework.exe`.
+
+You still need Piper installed. If it's missing, Pipework offers to install it for you the first time you speak.
+
+On macOS the app is signed ad hoc rather than with an Apple Developer ID, so the first launch shows a "can't verify the developer" warning. Right-click the app and choose Open, or run `xattr -dr com.apple.quarantine /Applications/Pipework.app` once. The download is for Intel Macs. On Apple Silicon, build it yourself with `RID=osx-arm64 ./build-app.sh`.
 
 ## Requirements
 
