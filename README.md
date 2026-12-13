@@ -4,7 +4,7 @@
 
 # Pipework
 
-![Version](https://img.shields.io/github/v/tag/smokeluce/pipework?label=version) ![Last commit](https://img.shields.io/github/last-commit/smokeluce/pipework) ![.NET 8](https://img.shields.io/badge/.NET-8.0-512BD4) ![Avalonia](https://img.shields.io/badge/UI-Avalonia-8B44AC) ![macOS 12+](https://img.shields.io/badge/macOS-12%2B-lightgrey) ![Piper TTS](https://img.shields.io/badge/TTS-Piper-2D6CDF) ![License: MIT](https://img.shields.io/badge/license-MIT-green)
+![Version](https://img.shields.io/github/v/tag/smokeluce/pipework?label=version) ![Last commit](https://img.shields.io/github/last-commit/smokeluce/pipework) ![.NET 8](https://img.shields.io/badge/.NET-8.0-512BD4) ![Avalonia](https://img.shields.io/badge/UI-Avalonia-8B44AC) ![macOS 12+](https://img.shields.io/badge/macOS-12%2B-lightgrey) ![Linux x64](https://img.shields.io/badge/Linux-x64-FCC624) ![Windows x64](https://img.shields.io/badge/Windows-x64-0078D6) ![Piper TTS](https://img.shields.io/badge/TTS-Piper-2D6CDF) ![License: MIT](https://img.shields.io/badge/license-MIT-green) ![Downloads](https://img.shields.io/github/downloads/smokeluce/pipework/total)
 
 A small macOS app for Piper text-to-speech. Paste text, browse and download Piper voices, sample them, and have it read to you. Built with C# on .NET 8 and Avalonia, so it runs on older Macs (I wrote it on Monterey).
 
